@@ -4,6 +4,7 @@ import type { createApp } from "./app.js";
 import { createAdminUserStore } from "./admin/store.js";
 import { createAdminTransactionStore } from "./admin/transactions.js";
 import { createAdminOverviewStore } from "./admin/overview.js";
+import { createSignupUploadLimiter } from "./uploads/signup-limit.js";
 import { mongoEnvSchema } from "./db/config.js";
 
 const httpOrigin = z.url({ protocol: /^https?$/ }).transform((value) => new URL(value).origin);
@@ -22,6 +23,7 @@ const envSchema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().min(1),
   GITHUB_CLIENT_ID: z.string().min(1),
   GITHUB_CLIENT_SECRET: z.string().min(1),
+  IMGBB_API_KEY: z.string().optional(),
 });
 
 type Application = { app: ReturnType<typeof createApp>; port: number };
@@ -53,7 +55,7 @@ async function initialize(): Promise<Application> {
     const { createBookingStore } = await import("./bookings/store.js");
     const { createServiceStore } = await import("./services/store.js");
     const db = getDatabase();
-    const services = createServiceStore(client, db);
+    const services = createServiceStore(db);
     const bookings = createBookingStore(db, services);
     await bookings.ensureIndexes();
 
@@ -92,6 +94,7 @@ async function initialize(): Promise<Application> {
       app: createApp(
         auth, env.CLIENT_URL, services, bookings, payments,
         createAdminUserStore(db), createAdminTransactionStore(db), createAdminOverviewStore(db),
+        env.IMGBB_API_KEY, createSignupUploadLimiter(db, env.BETTER_AUTH_SECRET),
       ),
       port: env.PORT,
     };

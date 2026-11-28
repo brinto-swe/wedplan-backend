@@ -4,8 +4,12 @@ import { z } from "zod";
 import { createService, managementQuery, publicQuery, serviceId, updateService } from "./schemas.js";
 import { ServiceError, type Service, type ServiceManager, type ServiceStore } from "./store.js";
 
-export function serializeService({ _id, title, description, category, price, location, isActive, vendorId, createdAt, updatedAt }: Service) {
-  return { id: _id.toHexString(), title, description, category, price, location, isActive, vendorId, createdAt, updatedAt };
+export function serializeService({ _id, title, description, category, price, location, isActive, vendorId, createdAt, updatedAt, images = [], moderationStatus, vendorAvailable }: Service) {
+  return { id: _id.toHexString(), title, description, category, price, location, isActive, vendorId, createdAt, updatedAt, images, moderationStatus, vendorAvailable };
+}
+
+function serializePublicService(service: Service & { vendorName?: string }) {
+  return { ...serializeService(service), vendorName: service.vendorName, vendorPremium: service.vendorPremium === true };
 }
 
 export function createServiceManagementHandlers(store: ServiceStore) {
@@ -30,13 +34,13 @@ export function createServiceManagementHandlers(store: ServiceStore) {
   return { detail, update, remove };
 }
 
-export function createServiceRouter(store: ServiceStore, authorize: RequestHandler) {
+export function createServiceRouter(store: ServiceStore, authenticate: RequestHandler, authorize: RequestHandler) {
   const router = Router();
   const management = createServiceManagementHandlers(store);
 
   router.get("/", async (request, response) => {
     const result = await store.listPublic(publicQuery.parse(request.query));
-    response.json({ data: result.data.map(serializeService), pagination: result.pagination });
+    response.json({ data: result.data.map(serializePublicService), pagination: result.pagination });
   });
 
   router.get("/manage", authorize, async (request, response) => {
@@ -47,10 +51,10 @@ export function createServiceRouter(store: ServiceStore, authorize: RequestHandl
 
   router.get("/manage/:id", authorize, management.detail);
 
-  router.get("/:id", async (request, response) => {
+  router.get("/:id", authenticate, async (request, response) => {
     const service = await store.findPublic(serviceId.parse(request.params.id));
     if (!service) throw new ServiceError(404, "Service not found");
-    response.json({ data: serializeService(service) });
+    response.json({ data: serializePublicService(service) });
   });
 
   router.post("/", authorize, async (request, response) => {

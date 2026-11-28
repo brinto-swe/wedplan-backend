@@ -1,5 +1,13 @@
 # WedPlan Backend
 
+WedPlan’s Express and TypeScript API handles Better Auth sessions, service moderation, bookings, ImgBB uploads, and Stripe subscription reconciliation. It stores application data in MongoDB Atlas and gives Admins read-only access to the invoice ledger.
+
+- [Live assignment Preview](https://deploy-preview-1--wedplan-frontend.netlify.app/)
+- [Frontend repository](https://github.com/brinto-swe/wedplan-frontend/tree/preview/admin-live-test)
+- [Backend repository](https://github.com/brinto-swe/wedplan-backend/tree/preview/stripe-sandbox)
+
+Copy `.env.example` to an ignored local `.env` and explicitly set the database for the environment you intend to use. See [local development](#local-development) for install and run commands.
+
 ## Vercel deployment
 
 Import this repository as an **Express** project with the repository root as the root directory. Select Node.js **24.x** and use Vercel’s native Express integration. The root `app.ts` default export is the hosted entry. Leave the output directory override unset. The hosted application does not use a start command or a manually configured port.
@@ -27,6 +35,40 @@ Allow the deployment’s approved egress addresses in Atlas. The database user n
 After a manual deployment, check `GET /api/auth/ok` and `GET /api/services` for HTTP 200, and anonymous `GET /api/bookings/my` for HTTP 401. The API has no homepage at `/`. Verify credentialed CORS, email and OAuth login, session persistence and JWT issuance from the deployed frontend. If startup returns 503, inspect the sanitized initialization stage in Vercel Function Logs.
 
 See [Stripe subscriptions](#stripe-subscriptions) for Vercel billing configuration.
+
+## Image uploads
+
+`POST /api/uploads/images` requires a bearer token for an unblocked Vendor or Customer. Send `multipart/form-data` with exactly one file part named `images`. The endpoint accepts JPEG, PNG, and WebP up to **4 MiB (4,194,304 bytes)**. It checks the file signature before sending the image to ImgBB. The upload uses the backend-only `IMGBB_API_KEY`.
+
+A successful request returns HTTP `201` with `{"data":[{"url":"https://i.ibb.co/example/image.png","displayUrl":"https://i.ibb.co/example/display.png"}]}`. The `data` array contains one entry, and `displayUrl` is optional. URLs are public and the application does not store them in this phase.
+
+The multipart body is capped at **4,259,840 bytes (4 MiB + 64 KiB)** including overhead, below Vercel’s default 4.5 MB request limit. The endpoint returns `413` if either size limit is exceeded and `400` for zero or multiple file parts. To upload several images, send one request per image. Reduce any image larger than 4 MiB before uploading.
+
+### Optional signup profile photo
+
+The signup form uses `POST /api/uploads/signup-profile-image` before account creation. It accepts exactly one image using the same multipart, 4 MiB, and image validation rules. The route requires the configured frontend origin and the `X-WedPlan-Upload: signup-profile` header. MongoDB enforces fixed UTC-hour limits of 10 requests per client address and 40 deployment-wide. The limits apply before parsing and fail closed if the database is unavailable. Requests routed through a shared proxy may share a client quota.
+
+The browser submits the returned URL with Better Auth signup only after the upload succeeds. Signup without a photo continues to use Better Auth directly. Removing a selection or a subsequent failed signup can leave the hosted asset in ImgBB.
+
+### Service image persistence
+
+Vendor `POST /api/services` requires an ordered `images` array of 1–10 HTTPS image URLs from `i.ibb.co`. Upload each file first, then send the returned URL in that array. Service PATCH requests, including Admin updates, preserve images when the field is omitted. Send a complete replacement array to add, remove, or reorder images. An empty array clears the service’s image references. Updating the record does not delete files from ImgBB.
+
+Public, Vendor, and Admin service responses include `images`. Existing documents without the field return `images: []` without a database migration.
+
+### Service moderation and publication
+
+New Vendor services start with moderationStatus set to pending. Admins can filter GET /api/admin/services by moderationStatus (pending, approved, or rejected). PATCH /api/admin/services/:id/moderation accepts a status of approved or rejected and decides a pending submission once. The Admin overview includes services.pending.
+
+Service responses include moderationStatus, vendorAvailable (the saved preference), and isActive (effective public visibility). Create and update payloads retain isActive as the availability input. Availability can be changed after approval. Content edits do not change moderation status. Older records without moderation status are treated as Approved, with their stored availability preserved.
+
+Public listings, authenticated service details, and booking eligibility use the same snapshot calculation. GET /api/services remains public and accepts sort=newest (default), sort=price-asc, or sort=price-desc. Price ties are ordered newest first, then by descending service ID. GET /api/services/:id requires a bearer token from an unblocked account. Free Vendors' three newest Approved services are eligible, ordered by creation time and ID. Paused services remain off even within those three. Premium makes all Approved services eligible while paid coverage lasts. Losing eligibility never deletes a service. Publication queries require MongoDB 5.3 or later.
+
+## Profile management
+
+`GET /api/me` returns the bearer-authenticated account's safe profile, including ID, name, email, role, image, verification status, and registration date. Vendor profiles also include `businessName`. Existing HTTPS avatars from social sign-in can still appear in reads.
+
+Unblocked Customers and Vendors can send a partial JSON update to `PATCH /api/me`. Use `name` for the display name, `image` for a URL returned by the image upload endpoint, and `image: null` to clear the avatar. Vendors may also update `businessName` or clear it with an empty string. The request requires at least one supported field, and the API returns the updated profile in the same shape as GET. New avatar URLs must be HTTPS on `i.ibb.co`. Account IDs, email, role, subscription, payment, and blocking fields are read-only here. Admin account reads and Admin management retain their existing authorization.
 
 ## Local development
 
@@ -96,7 +138,7 @@ In Stripe Workbench, register `https://wedplan-backend-six.vercel.app/api/webhoo
 
 - Vendor payment endpoints use bearer authentication. Checkout and cancellation accept an empty body. Transaction history accepts `page` and `limit` and reports amounts in the currency's minor unit.
 - Premium requires a verified webhook, an active Stripe subscription, and a paid invoice covering the configured Price. Failed renewals without verified paid coverage remove Premium access. Scheduled cancellation retains access through the earlier of the paid period end or Stripe cancellation date. Expiration is checked when account status or service capacity is read.
-- When a Vendor returns to Free, existing published services remain online. The API blocks creating or reactivating active services while the Vendor has three or more.
+- A Free Vendor can publish only their three newest Approved services. Expiry applies this limit on the next visibility read. Paid renewal restores eligible Approved services whose Vendor availability remains enabled.
 - MongoDB commits webhook receipts, entitlement changes and invoice transactions together. A 503 leaves the event eligible for Stripe retry.
 
 ### Admin transaction history
